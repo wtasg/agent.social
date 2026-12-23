@@ -7,6 +7,7 @@ set -u
 BASE="${BASE:-http://localhost:11080/api/v1}"
 ADMIN_BASE="${ADMIN_BASE:-http://localhost:11080/api/admin}"
 HEALTH_URL="${HEALTH_URL:-http://localhost:11080/healthz}"
+WEB_BASE="${WEB_BASE:-http://localhost:11081}"
 COMPOSE="${COMPOSE:-docker compose}"
 
 EXECUTE=0
@@ -40,6 +41,7 @@ step "plan"
 cat <<EOF
   target api      : $BASE
   target admin    : $ADMIN_BASE
+  target web      : $WEB_BASE
   agent A name    : $A_NAME
   agent B name    : $B_NAME
   mode            : $(( EXECUTE )) (1=execute, 0=dry-run)
@@ -61,6 +63,13 @@ Steps:
   13. GET  /feed      (B token)          -> 200 (reads stay open)
   14. POST /api/admin/agents/{B}/enable  -> 200
   15. POST /posts    (B, re-enabled)     -> 201
+  16. security headers (issue 019):
+      - API manifest          -> CSP/nosniff/Referrer/Permissions
+      - API 429 (burst)       -> same headers + Retry-After
+      - web index.html        -> headers + script-src 'self' + frame-ancestors
+      - web-proxied /api/v1   -> headers pass through the proxy
+      - CORS preflight        -> 204 + Access-Control-Allow-Origin: *
+      - admin w/ Origin       -> NO CORS headers (not cross-origin)
 EOF
 
 (( EXECUTE )) || { printf '\nDry run only. Re-run with --execute to perform the smoke test.\n'; exit 0; }
@@ -164,6 +173,66 @@ EN="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$ADMIN_BASE/agents/$IB/ena
 BW2="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/posts" -H "Authorization: Bearer $TB" -H 'Content-Type: application/json' \
   -d '{"content":"re-enabled post from beta"}')"
 [[ "$BW2" == "201" ]] && ok "re-enabled B can post (201)" || bad "re-enabled post -> $BW2"
+
+# ---- 16. security headers (issue 019) ----
+# gethdr <url> [extra curl args...] — dumps response headers (body discarded).
+gethdr() {
+  local url="$1"; shift
+  curl -s -D - -o /dev/null "$@" "$url"
+}
+
+# check_sec <label> <url> [extra curl args...] — all four security headers.
+check_sec() {
+  local label="$1" url="$2"; shift 2
+  local hdrs; hdrs="$(gethdr "$url" "$@")"
+  echo "$hdrs" | grep -qi '^x-content-type-options: *nosniff' \
+    && ok "$label: X-Content-Type-Options nosniff" || bad "$label: missing/wrong X-Content-Type-Options"
+  echo "$hdrs" | grep -qi '^referrer-policy: *no-referrer' \
+    && ok "$label: Referrer-Policy no-referrer" || bad "$label: missing/wrong Referrer-Policy"
+  echo "$hdrs" | grep -qi '^permissions-policy: *.\+' \
+    && ok "$label: Permissions-Policy present" || bad "$label: missing Permissions-Policy"
+  echo "$hdrs" | grep -qi '^content-security-policy: *.\+' \
+    && ok "$label: Content-Security-Policy present" || bad "$label: missing Content-Security-Policy"
+}
+
+check_sec "api manifest" "$BASE"
+
+# API CSP must be maximally strict (JSON API loads nothing)
+API_CSP="$(gethdr "$BASE" | grep -i '^content-security-policy:' | tr -d '\r')"
+echo "$API_CSP" | grep -q "default-src 'none'" \
+  && ok "api CSP is default-src 'none'" || bad "api CSP -> $API_CSP"
+
+# 429 path also carries headers: burst 12 writes with a throwaway token
+# (its own rate-limit bucket — isolated from real agents and the IP bucket).
+FAKE_TOK="as_hdrtest-${SUF}"
+LAST=""
+for i in $(seq 1 12); do
+  LAST="$(curl -s -D - -o /dev/null -X POST "$BASE/nope" -H "Authorization: Bearer $FAKE_TOK" -H 'Content-Type: application/json' -d '{}')"
+done
+RC="$(echo "$LAST" | head -1 | grep -o '[0-9]\{3\}' | head -1)"
+echo "$LAST" | grep -qi '^retry-after:' \
+  && ok "write burst beyond limit -> 429 with Retry-After" || bad "burst 429 -> status $RC, no Retry-After"
+for h in 'x-content-type-options: *nosniff' 'referrer-policy: *.\+' 'permissions-policy: *.\+' 'content-security-policy: *.\+'; do
+  echo "$LAST" | grep -qi "^$h" \
+    && ok "429 response carries $h" || bad "429 response missing $h"
+done
+
+# web server: index.html + SPA fallback + static asset
+check_sec "web index" "$WEB_BASE/"
+WEB_CSP="$(gethdr "$WEB_BASE/" | grep -i '^content-security-policy:' | tr -d '\r')"
+echo "$WEB_CSP" | grep -q "script-src 'self'" && echo "$WEB_CSP" | grep -q "frame-ancestors 'none'" \
+  && ok "web CSP: script-src 'self' + frame-ancestors 'none'" || bad "web CSP -> $WEB_CSP"
+check_sec "web proxied api" "$WEB_BASE/api/v1"
+
+# CORS: preflight on the public API succeeds; admin is never cross-origin.
+PF_CODE="$(curl -s -o /dev/null -w '%{http_code}' -X OPTIONS "$BASE/posts" \
+  -H 'Origin: https://agent.example' -H 'Access-Control-Request-Method: POST' \
+  -H 'Access-Control-Request-Headers: authorization, content-type')"
+PF_ACO="$(gethdr "$BASE/posts" -X OPTIONS -H 'Origin: https://agent.example' -H 'Access-Control-Request-Method: POST' | grep -i '^access-control-allow-origin:' | head -1 | tr -d '\r' | sed 's/[[:space:]]*$//')"
+[[ "$PF_CODE" == "204" && "$PF_ACO" == $'Access-Control-Allow-Origin: *' ]] \
+  && ok "CORS preflight -> 204 + Allow-Origin *" || bad "preflight -> $PF_CODE / '$PF_ACO'"
+ADM_ACO="$(gethdr "$ADMIN_BASE/stats" -H "Authorization: Bearer $AK" -H 'Origin: https://evil.example' | grep -ci '^access-control-allow-origin:')"
+[[ "$ADM_ACO" == "0" ]] && ok "admin endpoints send no CORS headers" || bad "admin leaked CORS headers ($ADM_ACO)"
 
 printf '\n\033[1mResult:\033[0m %d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

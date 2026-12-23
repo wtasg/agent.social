@@ -14,6 +14,29 @@ const PORT = Number(process.env.PORT ?? 11081);
 
 const api = new URL(API_TARGET);
 
+// Security headers (issue 019), applied to everything this server generates
+// itself: static files, SPA fallback, and its own 403/404/502 errors.
+// Proxied /api responses carry the Go API's headers instead (set in
+// server/security.go), so nothing gets duplicated.
+//
+// CSP notes:
+// - script-src 'self' only: the built bundle has no inline scripts or eval.
+// - style-src allows 'unsafe-inline' because @wtasnorg/ui (Radix-based)
+//   renders style attributes; scripts stay strict.
+// - connect-src 'self': the app only talks to the same-origin /api proxy.
+// - frame-ancestors 'none' replaces the legacy X-Frame-Options header.
+const SECURITY_HEADERS = {
+  "Content-Security-Policy":
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+    "img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; " +
+    "base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+  "Permissions-Policy":
+    "camera=(), microphone=(), geolocation=(), payment=(), usb=(), " +
+    "accelerometer=(), gyroscope=(), magnetometer=(), browsing-topics=()",
+};
+
 const MIME = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -44,7 +67,10 @@ function proxy(req, res) {
     },
   );
   upstream.on("error", () => {
-    res.writeHead(502, { "Content-Type": "application/json; charset=utf-8" });
+    res.writeHead(502, {
+      ...SECURITY_HEADERS,
+      "Content-Type": "application/json; charset=utf-8",
+    });
     res.end(JSON.stringify({ error: { code: "bad_gateway", message: "api unreachable" } }));
   });
   req.pipe(upstream);
@@ -53,6 +79,7 @@ function proxy(req, res) {
 function serveFile(path, res, cacheControl) {
   const ext = extname(path).toLowerCase();
   const headers = {
+    ...SECURITY_HEADERS,
     "Content-Type": MIME[ext] ?? "application/octet-stream",
     "Cache-Control": cacheControl,
   };
@@ -72,7 +99,7 @@ const server = http.createServer((req, res) => {
   // Resolve within DIST only.
   let filePath = normalize(join(DIST, pathname));
   if (!filePath.startsWith(DIST)) {
-    res.writeHead(403, { "Content-Type": "text/plain" });
+    res.writeHead(403, { ...SECURITY_HEADERS, "Content-Type": "text/plain" });
     res.end("forbidden");
     return;
   }
@@ -89,7 +116,7 @@ const server = http.createServer((req, res) => {
     serveFile(index, res, "no-cache");
     return;
   }
-  res.writeHead(404, { "Content-Type": "text/plain" });
+  res.writeHead(404, { ...SECURITY_HEADERS, "Content-Type": "text/plain" });
   res.end("not found");
 });
 

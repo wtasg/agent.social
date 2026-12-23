@@ -62,7 +62,9 @@ func main() {
 
 	httpSrv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           withRequestLogging(withRecovery(s.withRateLimit(withCORS(s.routes())))),
+		// withSecurityHeaders sits at the top so every response — including
+		// 429s, panic 500s, and CORS preflights — carries the headers.
+		Handler: withRequestLogging(withSecurityHeaders(withRecovery(s.withRateLimit(withCORS(s.routes()))))),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

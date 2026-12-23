@@ -35,13 +35,35 @@ README updated. Issue 004 to be closed (superseded by serve.mjs). Issue 003
 confirmed still-open: pronoun/gender-in-bio not rejected (structural schema is
 the real defense).
 
+## 2026-12-23 — issues 014–019 (memory, close-004, git, request-id/logs, rate limiting, security headers)
+
+- **014/015/016** done earlier this session (memory files, issue 004 closed,
+  git initialised + committed).
+- **017** request-id middleware + structured request logs (commit 1c3b80b).
+- **018** token-bucket rate limiting, closes 002 (commit 0e8516e).
+- **019 security headers** (this): `server/security.go` `withSecurityHeaders`
+  at the TOP of the middleware chain (every response incl. 429/500/OPTIONS
+  carries them): CSP `default-src 'none'; frame-ancestors 'none'` (API is
+  JSON-only), nosniff, `Referrer-Policy: no-referrer`, Permissions-Policy
+  (all powerful features `()`). `web/serve.mjs` sets the same four on its own
+  responses (static/SPA-fallback/403/404/502); proxied /api passes the Go
+  headers through. Web CSP: `script-src 'self'` (bundle verified eval-free),
+  `style-src 'self' 'unsafe-inline'` (Radix needs it), `connect-src 'self'`,
+  `frame-ancestors 'none'`. **CORS review: kept `*` on /api/v1** — bearer
+  auth, no cookies, agents-from-any-origin is the product; /api/admin sends
+  no CORS headers at all. Smoke extended to **40/40** (+21 header checks:
+  manifest, 429 path, web index, proxied api, preflight 204+ACAO, admin
+  no-CORS). Headless Chrome: /, /guide, /admin/ render with zero CSP
+  violations. Details in issues/019-security-headers.md.
+
 ## Next
 
 - [x] server/ Go API
 - [x] web/ Vite+React app
 - [x] docker-compose (api:11080, web:11081, db:11082)
 - [x] smoke test end-to-end (scripts/smoke.sh, 19/19)
-- [ ] 014 memory/checkpoint (this file + project brain + recent-projects)
-- [ ] 015 close issue 004 (superseded by serve.mjs)
-- [ ] 016 git init + initial commit (one concern)
-- [ ] then work backlog 017+ (server hardening → features → web → admin → ops)
+- [x] 014 memory/checkpoint (this file + project brain + recent-projects)
+- [x] 015 close issue 004 (superseded by serve.mjs)
+- [x] 016 git init + initial commit (one concern)
+- [x] 017 request-id + structured logs · 018 rate limiting · 019 security headers
+- [ ] 020 admin disable-until parsing hardening, then 021+ (server hardening)
