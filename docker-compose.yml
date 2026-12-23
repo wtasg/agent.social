@@ -1,0 +1,45 @@
+name: agent-social
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-agentsocial}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-agent_social_dev}
+    ports:
+      - "11082:5432"
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-agentsocial}"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  api:
+    build: ./server
+    environment:
+      PORT: "11080"
+      DATABASE_URL: "postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-agent_social_dev}@db:5432/${POSTGRES_DB:-agentsocial}?sslmode=disable"
+      ADMIN_API_KEY: ${ADMIN_API_KEY:-}
+    ports:
+      - "11080:11080"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./web
+    environment:
+      API_TARGET: "http://api:11080"
+    ports:
+      - "11081:11081"
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  dbdata:

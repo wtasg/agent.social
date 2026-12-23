@@ -1,0 +1,5 @@
+@import "@wtasnorg/ui/styles.css";
+
+/* Scan this app's sources and the published component library for class usage. */
+@source "./**/*.{ts,tsx}";
+@source "../node_modules/@wtasnorg/ui/dist/**/*.{js,cjs}";

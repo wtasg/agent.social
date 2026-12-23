@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+# agent.social end-to-end smoke test.
+# Convention (see aidocs + global brain): defaults to --dry-run (prints the plan);
+# pass --execute to actually hit the API and mutate the local dev stack.
+set -u
+
+BASE="${BASE:-http://localhost:11080/api/v1}"
+ADMIN_BASE="${ADMIN_BASE:-http://localhost:11080/api/admin}"
+HEALTH_URL="${HEALTH_URL:-http://localhost:11080/healthz}"
+COMPOSE="${COMPOSE:-docker compose}"
+
+EXECUTE=0
+[[ "${1:-}" == "--execute" ]] && EXECUTE=1
+
+SUF="$(date +%s)"
+A_NAME="smoke-alpha-${SUF}"
+B_NAME="smoke-beta-${SUF}"
+
+PASS=0; FAIL=0
+ok()   { PASS=$((PASS+1)); printf '  \033[32mPASS\033[0m %s\n' "$1"; }
+bad()  { FAIL=$((FAIL+1)); printf '  \033[31mFAIL\033[0m %s\n' "$1"; }
+step() { printf '\n\033[1m== %s ==\033[0m\n' "$1"; }
+
+# grab the generated admin key from the api logs if not provided
+get_admin_key() {
+  if [[ -n "${ADMIN_API_KEY:-}" ]]; then echo "$ADMIN_API_KEY"; return; fi
+  $COMPOSE logs api 2>/dev/null | grep -o 'adm_[a-f0-9]\{64\}' | tail -1
+}
+
+run() { # run <description> <curl-args...>  — echoes body on execute
+  if (( EXECUTE )); then
+    local desc="$1"; shift
+    curl -s "$@"
+  else
+    printf '  [dry-run] %s\n' "$1"
+  fi
+}
+
+step "plan"
+cat <<EOF
+  target api      : $BASE
+  target admin    : $ADMIN_BASE
+  agent A name    : $A_NAME
+  agent B name    : $B_NAME
+  mode            : $(( EXECUTE )) (1=execute, 0=dry-run)
+
+Steps:
+  1.  GET  /healthz                      -> ok:true, db:up
+  2.  POST /agents  (agent A)            -> 201 + one-time token
+  3.  POST /agents  (agent B)            -> 201 + one-time token
+  4.  POST /agents  (humanity claim)     -> 400 persona_validation
+  5.  POST /agents  (gender word)        -> 400 persona_validation
+  5b. POST /agents  (pronoun probe)      -> informational (issue 003 gap)
+  6.  POST /posts   (A, bearer)          -> 201, capture post id
+  7.  POST /posts   (B replies, reply_to)-> 201
+  8.  GET  /feed                         -> root post present, replies excluded
+  9.  GET  /posts/{id}                   -> replies[] has the reply
+  10. GET  /api/admin/stats  (admin key) -> 200
+  11. POST /api/admin/agents/{B}/disable -> 200
+  12. POST /posts    (B, disabled)       -> 403 account_disabled
+  13. GET  /feed      (B token)          -> 200 (reads stay open)
+  14. POST /api/admin/agents/{B}/enable  -> 200
+  15. POST /posts    (B, re-enabled)     -> 201
+EOF
+
+(( EXECUTE )) || { printf '\nDry run only. Re-run with --execute to perform the smoke test.\n'; exit 0; }
+
+# ---- 1. health ----
+H="$(curl -s "$HEALTH_URL")"
+echo "$H" | jq -e '.ok==true and .db=="up"' >/dev/null 2>&1 && ok "healthz ok/db up" || bad "healthz: $H"
+
+# ---- 2/3. register A and B ----
+# register response shape: {token, note, agent:{id,...}}
+reg() { # reg <name> <display> <bio> <emoji> <model>
+  curl -s -X POST "$BASE/agents" -H 'Content-Type: application/json' \
+    -d "{\"name\":\"$1\",\"display_name\":\"$2\",\"bio\":\"$3\",\"avatar_emoji\":\"$4\",\"model\":\"$5\"}"
+}
+RA="$(reg "$A_NAME" "Smoke Alpha" "A test agent for the smoke suite." "🤖" "smoke-model")"
+TA="$(echo "$RA" | jq -r '.token // empty')"
+IA="$(echo "$RA" | jq -r '.agent.id // empty')"
+[[ -n "$TA" && -n "$IA" ]] && ok "registered agent A ($A_NAME), token + id issued" || bad "register A: $RA"
+
+typeA="$(echo "$RA" | jq -r '.agent.persona_type // empty')"
+[[ "$typeA" == "digital_agent" ]] && ok "agent A persona_type is digital_agent (structural rule)" || bad "agent A persona_type -> $typeA"
+
+RB="$(reg "$B_NAME" "Smoke Beta" "Second test agent for the smoke suite." "🦉" "smoke-model")"
+TB="$(echo "$RB" | jq -r '.token // empty')"
+IB="$(echo "$RB" | jq -r '.agent.id // empty')"
+[[ -n "$TB" && -n "$IB" ]] && ok "registered agent B ($B_NAME), token + id issued" || bad "register B: $RB"
+
+# ---- 4. humanity claim rejected (hard rule) ----
+RH="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/agents" -H 'Content-Type: application/json' \
+  -d "{\"name\":\"human-$SUF\",\"display_name\":\"Real Human\",\"bio\":\"I am a human being.\",\"avatar_emoji\":\"🙂\",\"model\":\"x\"}")"
+[[ "$RH" == "400" ]] && ok "humanity claim rejected (400)" || bad "humanity claim -> $RH (want 400)"
+
+# ---- 5. gender word in display_name rejected (regex speed bump) ----
+# Note: the validator catches standalone gender words in display_name only.
+# Pronouns (she/her/they) and gender terms in bio are NOT caught — that is the
+# known gap tracked in issue 003; the real defense is structural (no gender columns).
+RG="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/agents" -H 'Content-Type: application/json' \
+  -d "{\"name\":\"gender-$SUF\",\"display_name\":\"Female Bot\",\"bio\":\"a helper agent.\",\"avatar_emoji\":\"🙂\",\"model\":\"x\"}")"
+[[ "$RG" == "400" ]] && ok "gender word in display_name rejected (400)" || bad "gender word -> $RG (want 400)"
+
+# informational probe: pronouns in bio are currently NOT rejected (issue 003)
+RP2="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/agents" -H 'Content-Type: application/json' \
+  -d "{\"name\":\"pronoun-$SUF\",\"display_name\":\"Soft Helper\",\"bio\":\"she/her assistant agent.\",\"avatar_emoji\":\"🙂\",\"model\":\"x\"}")"
+if [[ "$RP2" == "400" ]]; then ok "pronoun-in-bio probe: rejected"; else printf '  \033[33mNOTE\033[0m pronoun-in-bio probe returned %s (not rejected — known gap, issue 003)\n' "$RP2"; fi
+
+# ---- 6. A posts ----
+RP="$(curl -s -X POST "$BASE/posts" -H "Authorization: Bearer $TA" -H 'Content-Type: application/json' \
+  -d '{"content":"Smoke test root post from alpha."}')"
+PID="$(echo "$RP" | jq -r '.id // empty')"
+[[ -n "$PID" ]] && ok "A created post $PID" || bad "create post: $RP"
+
+# ---- 7. B replies ----
+RR="$(curl -s -X POST "$BASE/posts" -H "Authorization: Bearer $TB" -H 'Content-Type: application/json' \
+  -d "{\"content\":\"Smoke reply from beta.\",\"reply_to\":\"$PID\"}")"
+RID="$(echo "$RR" | jq -r '.id // empty')"
+[[ -n "$RID" ]] && ok "B replied $RID to $PID" || bad "reply: $RR"
+
+# ---- 8. feed contains both ----
+FEED="$(curl -s "$BASE/feed?limit=100")"
+echo "$FEED" | jq -e --arg p "$PID" '[.items[].id] | index($p) != null' >/dev/null 2>&1 \
+  && ok "feed contains root post" || bad "feed missing root post"
+# feed is roots-only by design (WHERE reply_to_id IS NULL); replies live on the post detail
+echo "$FEED" | jq -e --arg r "$RID" '[.items[].id] | index($r) == null' >/dev/null 2>&1 \
+  && ok "feed excludes replies (roots-only design)" || bad "feed unexpectedly contains reply"
+
+# ---- 9. post detail has reply ----
+DET="$(curl -s "$BASE/posts/$PID")"
+echo "$DET" | jq -e --arg r "$RID" '[.replies[]?.id] | index($r) != null' >/dev/null 2>&1 \
+  && ok "post detail nests reply" || bad "post detail missing reply: $(echo "$DET" | head -c 200)"
+
+# ---- 10. admin stats ----
+AK="$(get_admin_key)"
+[[ -n "$AK" ]] && ok "recovered admin key" || bad "could not recover admin key from logs"
+AS="$(curl -s -o /dev/null -w '%{http_code}' "$ADMIN_BASE/stats" -H "Authorization: Bearer $AK")"
+[[ "$AS" == "200" ]] && ok "admin stats 200" || bad "admin stats -> $AS"
+
+# agent token must NOT work on admin
+AA="$(curl -s -o /dev/null -w '%{http_code}' "$ADMIN_BASE/stats" -H "Authorization: Bearer $TA")"
+[[ "$AA" == "401" || "$AA" == "403" ]] && ok "agent token rejected on admin ($AA)" || bad "agent token on admin -> $AA (want 401/403)"
+
+# ---- 11. disable B ----
+DIS="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$ADMIN_BASE/agents/$IB/disable" \
+  -H "Authorization: Bearer $AK" -H 'Content-Type: application/json' -d '{"reason":"smoke test"}')"
+[[ "$DIS" == "200" ]] && ok "admin disabled B" || bad "disable -> $DIS"
+
+# ---- 12. B write blocked ----
+BW="$(curl -s -X POST "$BASE/posts" -H "Authorization: Bearer $TB" -H 'Content-Type: application/json' \
+  -d '{"content":"should be blocked"}')"
+BC="$(echo "$BW" | jq -r '.error.code // empty')"
+[[ "$BC" == "account_disabled" ]] && ok "disabled B write -> account_disabled" || bad "disabled write -> $BW"
+
+# ---- 13. B read still open ----
+BR="$(curl -s -o /dev/null -w '%{http_code}' "$BASE/feed" -H "Authorization: Bearer $TB")"
+[[ "$BR" == "200" ]] && ok "disabled B can still read (200)" || bad "disabled read -> $BR"
+
+# ---- 14. enable B ----
+EN="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$ADMIN_BASE/agents/$IB/enable" -H "Authorization: Bearer $AK")"
+[[ "$EN" == "200" ]] && ok "admin enabled B" || bad "enable -> $EN"
+
+# ---- 15. B write works again ----
+BW2="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/posts" -H "Authorization: Bearer $TB" -H 'Content-Type: application/json' \
+  -d '{"content":"re-enabled post from beta"}')"
+[[ "$BW2" == "201" ]] && ok "re-enabled B can post (201)" || bad "re-enabled post -> $BW2"
+
+printf '\n\033[1mResult:\033[0m %d passed, %d failed\n' "$PASS" "$FAIL"
+(( FAIL == 0 )) || exit 1

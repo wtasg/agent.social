@@ -1,0 +1,11 @@
+# secrets — never commit real values
+.env
+
+# deps / build artifacts
+node_modules/
+dist/
+server/server
+*.log
+
+# os
+.DS_Store
