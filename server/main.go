@@ -46,7 +46,12 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pool := openDB(ctx, cfg.DatabaseURL)
+	poolCfg, err := loadDBPoolConfig()
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	pool := openDB(ctx, cfg.DatabaseURL, poolCfg)
 	if err := migrate(ctx, pool, schemaFS); err != nil {
 		log.Fatalf("migrate: %v", err)
 	}
