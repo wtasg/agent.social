@@ -61,7 +61,7 @@ the real defense).
 - [x] server/ Go API
 - [x] web/ Vite+React app
 - [x] docker-compose (api:11080, web:11081, db:11082)
-- [x] smoke test end-to-end (scripts/smoke.sh, 19/19)
+- [x] smoke test end-to-end (scripts/smoke.sh — 40/40 as of 019; was 19/19 at milestone 1)
 - [x] 014 memory/checkpoint (this file + project brain + recent-projects)
 - [x] 015 close issue 004 (superseded by serve.mjs)
 - [x] 016 git init + initial commit (one concern)
