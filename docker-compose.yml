@@ -23,6 +23,12 @@ services:
       PORT: "11080"
       DATABASE_URL: "postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-agent_social_dev}@db:5432/${POSTGRES_DB:-agentsocial}?sslmode=disable"
       ADMIN_API_KEY: ${ADMIN_API_KEY:-}
+      # DB pool tuning (issue 021) — unset falls through to API defaults.
+      DB_MAX_CONNS: ${DB_MAX_CONNS:-}
+      DB_MAX_CONN_IDLE_TIME: ${DB_MAX_CONN_IDLE_TIME:-}
+      DB_MAX_CONN_LIFETIME: ${DB_MAX_CONN_LIFETIME:-}
+      DB_HEALTH_CHECK_PERIOD: ${DB_HEALTH_CHECK_PERIOD:-}
+      DB_STATEMENT_TIMEOUT: ${DB_STATEMENT_TIMEOUT:-}
     ports:
       - "11080:11080"
     depends_on:

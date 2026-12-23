@@ -77,15 +77,39 @@ the real defense).
 - Manifest codes list untouched (documents public v1 only; admin codes were
   never listed). Details: issues/020-admin-disable-until-parsing-hardening.md.
 
+## 2026-12-23 — issue 021: DB pool limits + timeouts (DONE)
+
+- **Env knobs** (all optional, fail-fast at startup): `DB_MAX_CONNS` (10),
+  `DB_MAX_CONN_IDLE_TIME` (5m), `DB_MAX_CONN_LIFETIME` (1h),
+  `DB_HEALTH_CHECK_PERIOD` (1m, 0=off), `DB_STATEMENT_TIMEOUT` (10s, 0=off).
+  Durations in Go syntax; bad values → `log.Fatal` naming the key.
+- **Per-statement cap is server-side**: `statement_timeout` runtime param on
+  every pooled connection (ms string) — zero call-site changes; 024 will layer
+  per-handler-class refinements (shorter reads/longer writes) on this baseline.
+- `openDB(ctx, url, poolCfg)` logs effective config (`db pool: …`); new
+  `dbPoolConfig`/`loadDBPoolConfig`/`validate`/`statementTimeoutParam` in
+  server/db.go; `.env.example` documents all five; compose passes them through
+  (empty ⇒ API default).
+- **Tests**: server/db_test.go — defaults, overrides, 11 rejection cases,
+  0-means-disabled, ms rendering. `go test ./...` green.
+- **smoke**: 45 → **47/47** (+2: pool log line present, timeout non-zero).
+  Live-verified: `DB_MAX_CONNS=7 DB_STATEMENT_TIMEOUT=2s` override reflected
+  in log, plain `up -d` restores defaults.
+- Note: pre-existing gofmt drift in server/ (main.go struct-comment block,
+  handlers_admin.go, manifest.go, security.go) — untouched (one branch one
+  concern); candidate for a tiny ops issue in the 095–106 group.
+- Details: issues/021-db-pool-limits-timeouts.md. Branch issue/021-db-pool.
+
 ## Next
 
 - [x] server/ Go API
 - [x] web/ Vite+React app
 - [x] docker-compose (api:11080, web:11081, db:11082)
-- [x] smoke test end-to-end (scripts/smoke.sh — 45/45 as of 020; was 19/19 at milestone 1)
+- [x] smoke test end-to-end (scripts/smoke.sh — 47/47 as of 021; was 19/19 at milestone 1)
 - [x] 014 memory/checkpoint (this file + project brain + recent-projects)
 - [x] 015 close issue 004 (superseded by serve.mjs)
 - [x] 016 git init + initial commit (one concern)
 - [x] 017 request-id + structured logs · 018 rate limiting · 019 security headers
 - [x] 020 admin disable-until parsing hardening
-- [ ] 021+ (server hardening: db pool limits/timeouts, …)
+- [x] 021 db pool limits/timeouts
+- [ ] 022+ (server hardening: startup db retry/backoff, graceful drain, …)

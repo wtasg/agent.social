@@ -276,5 +276,15 @@ PF_ACO="$(gethdr "$BASE/posts" -X OPTIONS -H 'Origin: https://agent.example' -H 
 ADM_ACO="$(gethdr "$ADMIN_BASE/stats" -H "Authorization: Bearer $AK" -H 'Origin: https://evil.example' | grep -ci '^access-control-allow-origin:')"
 [[ "$ADM_ACO" == "0" ]] && ok "admin endpoints send no CORS headers" || bad "admin leaked CORS headers ($ADM_ACO)"
 
+# ---- 17. db pool config (issue 021) ----
+# The API must log its effective pool settings at startup (env-overridable).
+POOL_LOG="$($COMPOSE logs api 2>/dev/null | grep 'db pool: max_conns=' | tail -1)"
+# Durations print Go-style (5m0s, 90s, 500ms), so match loosely: a digit
+# followed by any unit chars.
+echo "$POOL_LOG" | grep -q 'max_conns=[0-9]\+ max_conn_idle_time=[0-9][0-9a-z.]* max_conn_lifetime=[0-9][0-9a-z.]* health_check_period=[0-9][0-9a-z.]* statement_timeout=[0-9][0-9a-z.]*' \
+  && ok "api logs effective db pool config at startup" || bad "pool config log line -> '$POOL_LOG'"
+echo "$POOL_LOG" | grep -q 'statement_timeout=[1-9][0-9a-z.]*' \
+  && ok "per-statement timeout configured (non-zero)" || bad "statement_timeout missing/zero from pool log"
+
 printf '\n\033[1mResult:\033[0m %d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1
