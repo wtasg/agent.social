@@ -285,6 +285,9 @@ echo "$POOL_LOG" | grep -q 'max_conns=[0-9]\+ max_conn_idle_time=[0-9][0-9a-z.]*
   && ok "api logs effective db pool config at startup" || bad "pool config log line -> '$POOL_LOG'"
 echo "$POOL_LOG" | grep -q 'statement_timeout=[1-9][0-9a-z.]*' \
   && ok "per-statement timeout configured (non-zero)" || bad "statement_timeout missing/zero from pool log"
+READY_LOG="$($COMPOSE logs api 2>/dev/null | grep 'database ready (attempt' | tail -1)"
+[ -n "$READY_LOG" ] \
+  && ok "startup readiness logged (issue 022 retry path)" || bad "missing 'database ready' startup log"
 
 printf '\n\033[1mResult:\033[0m %d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 )) || exit 1

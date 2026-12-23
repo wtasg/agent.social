@@ -100,16 +100,46 @@ the real defense).
   concern); candidate for a tiny ops issue in the 095–106 group.
 - Details: issues/021-db-pool-limits-timeouts.md. Branch issue/021-db-pool.
 
+## 2026-12-23 — issue 022: startup DB retry/backoff (DONE)
+
+- **`waitForReady`** (server/startup.go): ping + idempotent `migrate` now run
+  inside ONE equal-jitter exponential-backoff loop — a failed migration also
+  retries (old code crash-looped on a single migrate failure). Delay =
+  `min(max, base·2ⁿ)` split half-fixed/half-random → sleep lands in `[d/2, d)`
+  (thundering-herd safe). Overflow-safe doubling; jitter clamped [0,1].
+- **Env knobs** (optional, fail-fast, 021 pattern): `DB_RETRY_BASE_DELAY`
+  (500ms), `DB_RETRY_MAX_DELAY` (10s, ≥ base), `DB_STARTUP_TIMEOUT` (2m total
+  budget). `.env.example` + compose passthrough added.
+- **Context-aware**: sleeps select on ctx.Done — SIGTERM/Ctrl-C mid-wait exits
+  promptly (`startup cancelled…`, exit 1); old code slept through signals.
+  **Bounded**: give-up wraps the last cause (`not ready within 2m after N
+  attempts`), never an infinite hang.
+- `openDB` shed the old 30×2s ping loop (pool creation only); main wires
+  `waitForReady(ctx, retryCfg, ping+migrate)` and distinguishes cancellation
+  from give-up on exit.
+- **Tests**: server/startup_test.go — defaults/overrides/7 rejection cases,
+  backoff math (growth, cap, 2ⁿ-overflow guard, jitter clamping), 5
+  waitForReady cases (first-try, retry-then-success, deadline, pre-cancelled,
+  cancel-mid-wait). `go test ./...` green.
+- **smoke**: 47 → **48/48** (+1: readiness log line). Live-verified: db down
+  → 13 jittered backoff attempts then clean exit; SIGTERM mid-wait → clean
+  cancel exit; db back → `database ready (attempt 1)`.
+- Note: compose `restart: unless-stopped` on api is the *outer* retry heartbeat
+  (systemd/k8s pattern) when db is down longer than the budget; left alone
+  (one branch one concern). Details: issues/022-startup-db-retry-backoff.md.
+  Branch issue/022-startup-db-retry.
+
 ## Next
 
 - [x] server/ Go API
 - [x] web/ Vite+React app
 - [x] docker-compose (api:11080, web:11081, db:11082)
-- [x] smoke test end-to-end (scripts/smoke.sh — 47/47 as of 021; was 19/19 at milestone 1)
+- [x] smoke test end-to-end (scripts/smoke.sh — 48/48 as of 022; was 19/19 at milestone 1)
 - [x] 014 memory/checkpoint (this file + project brain + recent-projects)
 - [x] 015 close issue 004 (superseded by serve.mjs)
 - [x] 016 git init + initial commit (one concern)
 - [x] 017 request-id + structured logs · 018 rate limiting · 019 security headers
 - [x] 020 admin disable-until parsing hardening
 - [x] 021 db pool limits/timeouts
-- [ ] 022+ (server hardening: startup db retry/backoff, graceful drain, …)
+- [x] 022 startup db retry/backoff
+- [ ] 023+ (server hardening: graceful drain, per-handler-class timeouts, …)
