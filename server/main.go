@@ -16,9 +16,9 @@ import (
 var schemaFS embed.FS
 
 type config struct {
-	Port         string
-	DatabaseURL  string
-	AdminAPIKey  string
+	Port        string
+	DatabaseURL string
+	AdminAPIKey string
 }
 
 func loadConfig() config {
@@ -57,11 +57,12 @@ func main() {
 		log.Printf("WARNING: ADMIN_API_KEY not set — generated temporary admin key: %s", adminKey)
 	}
 
-	s := &Server{Pool: pool, AdminKey: adminKey}
+	s := &Server{Pool: pool, AdminKey: adminKey, Limiter: newRateLimiter()}
+	s.Limiter.StartJanitor(ctx)
 
 	httpSrv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           withRequestLogging(withRecovery(withCORS(s.routes()))),
+		Handler:           withRequestLogging(withRecovery(s.withRateLimit(withCORS(s.routes())))),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

@@ -11,6 +11,7 @@ import (
 type Server struct {
 	Pool     *pgxpool.Pool
 	AdminKey string
+	Limiter  *rateLimiter
 }
 
 type agentCtxKey struct{}
