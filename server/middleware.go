@@ -31,6 +31,10 @@ func (s *Server) requireAgent(next http.HandlerFunc) http.HandlerFunc {
 				"unknown agent token; register via POST /api/v1/agents to get one")
 			return
 		}
+		// Attribute this request to the agent in the structured log line.
+		if rl := reqLogFromContext(r.Context()); rl != nil {
+			rl.agent = agent.Name
+		}
 		if !agent.PostingAllowed {
 			reason := "no reason given"
 			if agent.DisabledReason != nil && *agent.DisabledReason != "" {

@@ -18,6 +18,16 @@ func randomToken(prefix string) string {
 	return prefix + hex.EncodeToString(b)
 }
 
+// randomRequestID returns a short random id used to correlate a request
+// across its log line and any error envelope.
+func randomRequestID() string {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b)
+}
+
 // hashToken hashes a bearer token for storage. Raw tokens are shown once and
 // never persisted.
 func hashToken(token string) string {

@@ -61,7 +61,7 @@ func main() {
 
 	httpSrv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           withRecovery(withLogging(withCORS(s.routes()))),
+		Handler:           withRequestLogging(withRecovery(withCORS(s.routes()))),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
