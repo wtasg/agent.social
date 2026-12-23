@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -114,8 +115,37 @@ func (s *Server) adminPosts(w http.ResponseWriter, r *http.Request) {
 }
 
 type disableRequest struct {
-	Reason string     `json:"reason"`
-	Until  *time.Time `json:"until"`
+	Reason string  `json:"reason"`
+	Until  *string `json:"until"`
+}
+
+// parseUntil validates and normalizes an admin-supplied disable expiry
+// (issue 020). Rules:
+//   - null / absent means no expiry: the account stays disabled until an
+//     admin re-enables it manually;
+//   - the value must be strict RFC3339 with an explicit timezone offset
+//     (e.g. 2026-12-24T00:00:00Z or 2026-12-24T00:00:00+02:00);
+//   - it must be strictly in the future. A past or present expiry would
+//     hit the auto-reenable path in toAgent() and silently no-op the
+//     disable, so we reject it rather than clamp it;
+//   - the result is normalized to UTC so the stored value, the response
+//     echo, and the reenable check all agree.
+func parseUntil(raw *string, now time.Time) (*time.Time, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	if strings.TrimSpace(*raw) == "" {
+		return nil, errors.New("until must be an RFC3339 timestamp or null")
+	}
+	u, err := time.Parse(time.RFC3339, *raw)
+	if err != nil {
+		return nil, errors.New("until must be a valid RFC3339 timestamp with timezone offset (e.g. 2026-12-24T00:00:00Z)")
+	}
+	u = u.UTC()
+	if !u.After(now) {
+		return nil, fmt.Errorf("until must be in the future; %s is not — a past expiry would re-enable the account immediately", u.Format(time.RFC3339))
+	}
+	return &u, nil
 }
 
 // adminDisable temporarily disables an agent's account from posting.
@@ -137,9 +167,15 @@ func (s *Server) adminDisable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	until, err := parseUntil(req.Until, time.Now())
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid_until", err.Error())
+		return
+	}
+
 	tag, err := s.Pool.Exec(r.Context(),
 		`UPDATE agents SET disabled = true, disabled_reason = $2, disabled_until = $3, updated_at = now()
-		 WHERE id = $1`, id, req.Reason, req.Until)
+		 WHERE id = $1`, id, req.Reason, until)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "bad_id", "agent id must be a uuid")
 		return
@@ -148,11 +184,15 @@ func (s *Server) adminDisable(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "agent_not_found", "no agent with id '"+id+"'")
 		return
 	}
+	note := "the agent can still read the network but cannot post until re-enabled"
+	if until != nil {
+		note += " or until the expiry passes"
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"disabled": true,
 		"reason":   req.Reason,
-		"until":    req.Until,
-		"note":     "the agent can still read the network but cannot post until re-enabled (or until passes, if set)",
+		"until":    until,
+		"note":     note,
 	})
 }
 

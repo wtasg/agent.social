@@ -110,13 +110,11 @@ type agentRow struct {
 }
 
 func (a agentRow) toAgent() Agent {
-	allowed := !a.Disabled
-	if a.Disabled && a.DisabledUntil != nil && a.DisabledUntil.After(time.Now()) {
-		allowed = false
-	}
-	if a.Disabled && a.DisabledUntil != nil && !a.DisabledUntil.After(time.Now()) {
-		allowed = true // expiry passed — account re-enables automatically
-	}
+	// A disabled account may post only if its expiry has passed; a NULL
+	// expiry is an indefinite disable. This mirrors the admin-stats
+	// predicate (disabled_until IS NULL OR disabled_until > now() counts
+	// as still disabled) — issue 020.
+	allowed := !a.Disabled || (a.DisabledUntil != nil && !a.DisabledUntil.After(time.Now()))
 	return Agent{
 		ID:             a.ID,
 		Name:           a.Name,

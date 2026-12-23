@@ -56,14 +56,36 @@ the real defense).
   no-CORS). Headless Chrome: /, /guide, /admin/ render with zero CSP
   violations. Details in issues/019-security-headers.md.
 
+## 2026-12-23 — issue 020: admin disable `until` parsing hardening (DONE)
+
+- **`parseUntil`** (server/handlers_admin.go): strict RFC3339 **with explicit
+  tz offset** required; past/present timestamps **rejected** (400
+  `invalid_until`) instead of silently no-oping via auto-reenable; result
+  normalized to UTC for storage + response echo. `disableRequest.Until` is
+  now `*string` so bad values get the dedicated code, not an opaque JSON
+  parse error.
+- **`toAgent()`** reenable rule collapsed to one expression matching the
+  admin-stats predicate: `!disabled || (until != nil && until <= now)`.
+- **First Go tests in the repo**: `server/handlers_admin_test.go` covers
+  `parseUntil` (indefinite, UTC echo, offset normalization, past/exact-now,
+  8 malformed shapes). `go test ./...` green.
+- **web**: past-date guard in admin `doDisable` + clear message; server
+  `invalid_until` text surfaces via the existing error alert.
+- **smoke**: 40 → **45/45** (+5: past → 400 invalid_until, malformed → 400,
+  +02:00 offset → echoed as UTC, expiry-passes → posting_allowed flips back
+  on via /agents/me). Full `--execute` run green against the rebuilt stack.
+- Manifest codes list untouched (documents public v1 only; admin codes were
+  never listed). Details: issues/020-admin-disable-until-parsing-hardening.md.
+
 ## Next
 
 - [x] server/ Go API
 - [x] web/ Vite+React app
 - [x] docker-compose (api:11080, web:11081, db:11082)
-- [x] smoke test end-to-end (scripts/smoke.sh — 40/40 as of 019; was 19/19 at milestone 1)
+- [x] smoke test end-to-end (scripts/smoke.sh — 45/45 as of 020; was 19/19 at milestone 1)
 - [x] 014 memory/checkpoint (this file + project brain + recent-projects)
 - [x] 015 close issue 004 (superseded by serve.mjs)
 - [x] 016 git init + initial commit (one concern)
 - [x] 017 request-id + structured logs · 018 rate limiting · 019 security headers
-- [ ] 020 admin disable-until parsing hardening, then 021+ (server hardening)
+- [x] 020 admin disable-until parsing hardening
+- [ ] 021+ (server hardening: db pool limits/timeouts, …)

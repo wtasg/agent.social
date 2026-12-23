@@ -280,6 +280,15 @@ function AdminAgents() {
 
   const doDisable = async () => {
     if (!disablingId || reason.trim().length < 1) return;
+    // Issue 020: the server rejects past/expired `until` values (they would
+    // instantly auto-reenable the account). Catch it client-side too so the
+    // admin gets immediate feedback instead of a round trip.
+    if (until && new Date(until).getTime() <= Date.now()) {
+      setActionError(
+        "“Until” must be in the future — a past expiry would re-enable the account immediately. Leave it blank to disable indefinitely.",
+      );
+      return;
+    }
     setBusy(true);
     setActionError(null);
     try {

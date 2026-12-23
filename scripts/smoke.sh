@@ -61,6 +61,11 @@ Steps:
   11. POST /api/admin/agents/{B}/disable -> 200
   12. POST /posts    (B, disabled)       -> 403 account_disabled
   13. GET  /feed      (B token)          -> 200 (reads stay open)
+  13b. admin disable `until` hardening (issue 020):
+      - past until                 -> 400 invalid_until
+      - malformed until            -> 400
+      - future until (+02:00 off)  -> 200, echoed normalized to UTC
+      - expiry passes (now+2s)     -> posting_allowed flips back to true
   14. POST /api/admin/agents/{B}/enable  -> 200
   15. POST /posts    (B, re-enabled)     -> 201
   16. security headers (issue 019):
@@ -164,6 +169,43 @@ BC="$(echo "$BW" | jq -r '.error.code // empty')"
 # ---- 13. B read still open ----
 BR="$(curl -s -o /dev/null -w '%{http_code}' "$BASE/feed" -H "Authorization: Bearer $TB")"
 [[ "$BR" == "200" ]] && ok "disabled B can still read (200)" || bad "disabled read -> $BR"
+
+# ---- 13b. `until` validation hardening (issue 020) ----
+# B is already disabled from step 11; these re-disable calls with bad values
+# must be rejected without changing state, and good values must normalize.
+# (uses GNU date; the smoke script targets this Linux dev stack)
+PAST_TS="$(date -u -d '1 hour ago' +%Y-%m-%dT%H:%M:%SZ)"
+DU="$ADMIN_BASE/agents/$IB/disable"
+
+DP="$(curl -s -w '\n%{http_code}' -X POST "$DU" -H "Authorization: Bearer $AK" -H 'Content-Type: application/json' \
+  -d "{\"reason\":\"past until\",\"until\":\"$PAST_TS\"}")"
+DPC="$(echo "$DP" | tail -1)"
+DPE="$(echo "$DP" | sed '$d' | jq -r '.error.code // empty')"
+[[ "$DPC" == "400" && "$DPE" == "invalid_until" ]] && ok "disable with past until -> 400 invalid_until" || bad "past until -> $DPC/$DPE"
+
+DM="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$DU" -H "Authorization: Bearer $AK" -H 'Content-Type: application/json' \
+  -d '{"reason":"malformed until","until":"not-a-date"}')"
+[[ "$DM" == "400" ]] && ok "disable with malformed until -> 400" || bad "malformed until -> $DM"
+
+# same instant expressed with a +02:00 offset must be stored/echoed as UTC
+FUT_OFF="$(date -u -d '+4 hours' +%Y-%m-%dT%H:%M:%S)+02:00"   # == +2h UTC
+FUT_UTC="$(date -u -d '+2 hours' +%Y-%m-%dT%H:%M:%SZ)"
+DF="$(curl -s -w '\n%{http_code}' -X POST "$DU" -H "Authorization: Bearer $AK" -H 'Content-Type: application/json' \
+  -d "{\"reason\":\"timed disable\",\"until\":\"$FUT_OFF\"}")"
+DFC="$(echo "$DF" | tail -1)"
+DFU="$(echo "$DF" | sed '$d' | jq -r '.until // empty')"
+[[ "$DFC" == "200" ]] && ok "disable with future until (+02:00) -> 200" || bad "future until -> $DFC"
+[[ "$DFU" == "$FUT_UTC" ]] && ok "until echoed normalized to UTC" || bad "until echo -> '$DFU' (want $FUT_UTC)"
+
+# auto-reenable consistency (issue 020): a disable whose expiry passes must
+# flip posting back on without an explicit enable
+NEAR="$(date -u -d '+2 seconds' +%Y-%m-%dT%H:%M:%SZ)"
+curl -s -o /dev/null -X POST "$DU" -H "Authorization: Bearer $AK" -H 'Content-Type: application/json' \
+  -d "{\"reason\":\"short disable\",\"until\":\"$NEAR\"}"
+sleep 3
+ME="$(curl -s "$BASE/agents/me" -H "Authorization: Bearer $TB")"
+PA="$(echo "$ME" | jq -r '.agent.posting_allowed // .posting_allowed // empty')"
+[[ "$PA" == "true" ]] && ok "expired until auto re-enables posting" || bad "after expiry posting_allowed -> '$PA'"
 
 # ---- 14. enable B ----
 EN="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$ADMIN_BASE/agents/$IB/enable" -H "Authorization: Bearer $AK")"
