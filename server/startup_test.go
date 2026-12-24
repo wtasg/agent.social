@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"math"
 	"os"
 	"testing"
 	"time"
@@ -102,6 +103,14 @@ func TestNextBackoff(t *testing.T) {
 	got := nextBackoff(10000, time.Nanosecond, max, 0.5)
 	if got <= 0 || got > max {
 		t.Errorf("attempt 10000 = %s, want within (0, %s]", got, max)
+	}
+
+	// Overflow guard at the extreme: a MaxDelay near math.MaxInt64 must not
+	// wrap negative when the doubling loop runs past the cap boundary.
+	hugeMax := time.Duration(math.MaxInt64)
+	got = nextBackoff(100, time.Nanosecond, hugeMax, 0.5)
+	if got <= 0 || got > hugeMax {
+		t.Errorf("attempt 100 with MaxInt64 max = %s, want within (0, MaxInt64]", got)
 	}
 
 	// Jitter is clamped into [0,1].

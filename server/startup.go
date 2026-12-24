@@ -68,7 +68,13 @@ func nextBackoff(attempt int, base, max time.Duration, jitter float64) time.Dura
 	}
 	d := base
 	for i := 1; i < attempt && d < max; i++ {
-		d *= 2 // loop bound keeps d < max, so no overflow
+		if d > max/2 {
+			// Doubling would pass the cap — or overflow int64 when max is
+			// near math.MaxInt64 — so stop at the cap instead of wrapping.
+			d = max
+			break
+		}
+		d *= 2
 	}
 	if d > max {
 		d = max
